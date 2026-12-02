@@ -485,6 +485,9 @@ class PressureOverLiquidControl(FluidControl):
         """
         Program the VAEM valve opening time for a channel command.
 
+        A channel whose volume is zero, or whose computed time is not positive, is
+        deselected and not programmed, so it does not fire.
+
         Args:
             channel (int): Channel ID.
             volume (float): Volume in microlitres.
@@ -493,11 +496,19 @@ class PressureOverLiquidControl(FluidControl):
             process (str): Process key (e.g. ``"aspirate"`` or ``"dispense"``).
 
         Returns:
-            int: The programmed valve-opening time in milliseconds.
+            int: The programmed valve-opening time in milliseconds, or ``0`` if the
+            channel was skipped.
 
         """
-        self.valve_control.select_valve(valve_id=channel)
         opening_time = self.timing_model.opening_time_for(channel, volume, active_channels, liquid_class, process)
+        if volume == 0 or opening_time <= 0:
+            if volume > 0:
+                logger.warning(
+                    f"Channel {channel}: {volume} uL gives opening_time={opening_time}ms; channel skipped (not fired)"
+                )
+            self.valve_control.deselect_valve(valve_id=channel)
+            return 0
+        self.valve_control.select_valve(valve_id=channel)
         logger.debug(f"Channel {channel}: opening_time={opening_time}ms")
         self.valve_control.set_valve_switching_time(valve_id=channel, opening_time=opening_time)
         return opening_time
@@ -532,7 +543,7 @@ class PressureOverLiquidControl(FluidControl):
                 logger.debug(f"Valve controller status before configuring timing for channel {channel}")
                 vc_status = self.valve_control.get_status()
                 logger.debug(f"{vc_status}")
-                new_time = self._set_timing(  # TODO: Check if _set_timing has sign guard
+                new_time = self._set_timing(
                     channel=channel,
                     volume=command_params["volume"],
                     active_channels=self.active_valve_count,
@@ -542,6 +553,13 @@ class PressureOverLiquidControl(FluidControl):
                 longest_open_time = max(new_time, longest_open_time)
             if liquid_class is None:
                 raise ValueError("At least one channel command is required")
+            if longest_open_time == 0:
+                logger.info(f"No channel has a positive {process} opening time; nothing fired")
+                self.fluid_control_status.set_clear()
+                return OperationResult(
+                    self.fluid_control_status.get_status(),
+                    f"{process}".capitalize() + " skipped: no channel to fire",
+                )
             logger.debug(f"Waiting for {process} pressure: {self.pressures[liquid_class][process]}")
             self._wait_output_pressure(
                 self.pressures[liquid_class][process]

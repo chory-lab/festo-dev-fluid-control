@@ -794,3 +794,61 @@ class TestValidateBeforeIO:
         assert result.code == 1
         dispenser.mock_vaem.select_valve.assert_not_called()
         dispenser.mock_pressure.set_output_pressure.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Zero-volume and non-positive opening times (channels that must not fire)
+# ---------------------------------------------------------------------------
+
+
+def _reject_negative_times(valve_id: int, opening_time: int) -> None:
+    """Mimic the VAEM driver, which raises ValueError for a negative opening time."""
+    if opening_time < 0:
+        raise ValueError(f"opening_time {opening_time} out of range")
+
+
+class TestZeroVolumeChannelsAreSkipped:
+    def test_zero_volume_channel_with_negative_intercept_is_not_selected(self, pipettor_instance):
+        # Fixture aspirate model, channel 2 at 0 uL: int(1.338858492 * 0 - 10.60199499) = -10 ms,
+        # which the real VAEM driver rejects mid-operation. Channel 1 at 50 uL: int(66.44 - 10.50) = 55 ms.
+        vaem = pipettor_instance.mock_vaem
+        vaem.set_valve_switching_time.side_effect = _reject_negative_times
+        vaem.reset_mock()
+
+        pipettor_instance.aspirate(
+            {1: {"volume": 50, "liquid_class": "water"}, 2: {"volume": 0, "liquid_class": "water"}}
+        )
+
+        assert pipettor_instance.fluid_control_status.code == 0
+        vaem.select_valve.assert_called_once_with(valve_id=1)
+        vaem.set_valve_switching_time.assert_called_once_with(valve_id=1, opening_time=55)
+
+    def test_zero_volume_channel_with_positive_intercept_does_not_fire(self, pipettor_instance):
+        # A positive intercept (e.g. +28 ms on valve 2 of a booked model) would open the valve for
+        # 28 ms at 0 uL: a phantom draw.
+        calibration = pipettor_instance.config["calibration"]
+        calibration["water"]["aspirate"]["volume_offset_coefficients"]["2"]["volume_offset"] = 28.0
+        pipettor_instance.set_new_calibration(calibration)
+        vaem = pipettor_instance.mock_vaem
+        vaem.reset_mock()
+
+        pipettor_instance.aspirate(
+            {1: {"volume": 50, "liquid_class": "water"}, 2: {"volume": 0, "liquid_class": "water"}}
+        )
+
+        selected = [c.kwargs["valve_id"] for c in vaem.select_valve.call_args_list]
+        assert selected == [1]
+        assert all(c.kwargs["valve_id"] != 2 for c in vaem.set_valve_switching_time.call_args_list)
+        vaem.deselect_valve.assert_any_call(valve_id=2)
+
+    def test_all_zero_volumes_fire_nothing(self, dispenser):
+        dispenser.mock_vaem.set_valve_switching_time.side_effect = _reject_negative_times
+        dispenser.mock_vaem.reset_mock()
+        dispenser.mock_pressure.set_output_pressure.reset_mock()
+
+        dispenser.dispense({1: {"volume": 0, "liquid_class": "water"}, 2: {"volume": 0, "liquid_class": "water"}})
+
+        assert dispenser.fluid_control_status.code == 0
+        dispenser.mock_vaem.open_selected_valves.assert_not_called()
+        dispenser.mock_vaem.select_valve.assert_not_called()
+        dispenser.mock_pressure.set_output_pressure.assert_not_called()
