@@ -8,7 +8,7 @@ operations, including pressure management, valve timing, tip pickup, and ejectio
 """
 
 from abc import ABC
-from collections.abc import Callable, Iterator, KeysView
+from collections.abc import Callable, Iterable, Iterator, KeysView
 from enum import IntEnum
 from time import monotonic, sleep
 from typing import NamedTuple, TypedDict
@@ -520,6 +520,12 @@ class PressureOverLiquidControl(FluidControl):
                 Current configuration contains {tuple(current_classes)}.
             """)
 
+    def _validate_liquid_dict(self, liquid_dict: dict[int, ChannelCommand]) -> None:
+        """Validate every channel before any valve I/O, so a bad entry cannot leave earlier channels selected."""
+        for channel, command_params in liquid_dict.items():
+            self._validate_liquid_class(liquid_class=command_params["liquid_class"])
+            self._validate_channel_command((channel, command_params["volume"]))
+
     def _handle_liquid(self, liquid_dict: dict[int, ChannelCommand], process: str) -> OperationResult:
         logger.info(
             f"HANDLE LIQUID START: process={process}, "
@@ -528,6 +534,7 @@ class PressureOverLiquidControl(FluidControl):
         )
         self.fluid_control_status.set_busy()
         # TODO: Mix command doesn't work well with this formulation of the liquid handlinng algorithm
+        hardware_touched = False
         try:
             longest_open_time = 0
             liquid_class: str | None = None
@@ -536,12 +543,8 @@ class PressureOverLiquidControl(FluidControl):
             # Zero-volume channels are skipped by _set_timing, so they are not counted.
             firing_channels = sum(1 for command in liquid_dict.values() if command["volume"] > 0)
 
-            # Validate every channel before any valve I/O, so a bad entry cannot leave
-            # earlier channels selected and timed.
-            for channel, command_params in liquid_dict.items():
-                self._validate_liquid_class(liquid_class=command_params["liquid_class"])
-                self._validate_channel_command((channel, command_params["volume"]))
-
+            self._validate_liquid_dict(liquid_dict)
+            hardware_touched = True
             for channel, command_params in liquid_dict.items():
                 liquid_class = command_params["liquid_class"]
                 logger.debug(f"Valve controller status before configuring timing for channel {channel}")
@@ -602,6 +605,8 @@ class PressureOverLiquidControl(FluidControl):
         except Exception as e:
             self.fluid_control_status.set_error()
             logger.error(f"LIQUID HANDLING OPERATION FAILED: {e}")
+            if hardware_touched:
+                self._cleanup_after_failure(liquid_dict, neutral_pressure=0)
             raise
 
     def direct_command(self, channel_times: dict[int, int], pressure: int) -> OperationResult:
@@ -628,12 +633,14 @@ class PressureOverLiquidControl(FluidControl):
 
         """
         logger.info(f"DIRECT COMMAND START: {channel_times}")
+        hardware_touched = False
         try:
             self.fluid_control_status.set_busy()
             self._validate_pressure(pressure)
             for channel, opening_time in channel_times.items():
                 self._validate_channel(channel)
                 self._validate_opening_time(opening_time, channel)
+            hardware_touched = True
             logger.debug(f"Setting pressure: {pressure} mbar")
             self._wait_output_pressure(pressure)
 
@@ -666,7 +673,28 @@ class PressureOverLiquidControl(FluidControl):
         except Exception as e:
             logger.error(f"DIRECT COMMAND FAILED: {e}")
             self.fluid_control_status.set_error()
+            if hardware_touched:
+                self._cleanup_after_failure(channel_times, neutral_pressure=-1)
             return OperationResult(self.fluid_control_status.get_status(), str(e))
+
+    def _cleanup_after_failure(self, channels: Iterable[int], neutral_pressure: int) -> None:
+        """Best effort after a failed operation: deselect the channels and write a neutral pressure.
+
+        Leaves the next operation a clean start instead of valves still selected (and timed) and
+        the line held at the shot pressure. Failures here are logged, never raised, so the
+        original error reaches the caller.
+        """
+        for channel in channels:
+            if channel not in self.active_channels:
+                continue
+            try:
+                self.valve_control.deselect_valve(channel)
+            except Exception:
+                logger.warning(f"Failed to deselect valve {channel} after a failed operation", exc_info=True)
+        try:
+            self.pressure_control.set_output_pressure(pressure=neutral_pressure)
+        except Exception:
+            logger.warning(f"Failed to set {neutral_pressure} mbar after a failed operation", exc_info=True)
 
     def dispense(self, dispense_dict: dict[int, ChannelCommand]) -> OperationResult:
         """
