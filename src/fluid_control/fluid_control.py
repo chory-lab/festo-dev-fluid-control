@@ -531,6 +531,10 @@ class PressureOverLiquidControl(FluidControl):
         try:
             longest_open_time = 0
             liquid_class: str | None = None
+            # The valves fired together share one pressure supply, so the timing model is evaluated
+            # at the number of channels in this command, not the number of configured terminals.
+            # Zero-volume channels are skipped by _set_timing, so they are not counted.
+            firing_channels = sum(1 for command in liquid_dict.values() if command["volume"] > 0)
 
             # Validate every channel before any valve I/O, so a bad entry cannot leave
             # earlier channels selected and timed.
@@ -546,7 +550,7 @@ class PressureOverLiquidControl(FluidControl):
                 new_time = self._set_timing(
                     channel=channel,
                     volume=command_params["volume"],
-                    active_channels=self.active_valve_count,
+                    active_channels=firing_channels,
                     liquid_class=liquid_class,
                     process=process,
                 )
