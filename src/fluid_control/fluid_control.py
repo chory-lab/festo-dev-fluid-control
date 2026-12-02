@@ -642,7 +642,7 @@ class PressureOverLiquidControl(FluidControl):
             self.fluid_control_status.set_error()
             return OperationResult(self.fluid_control_status.get_status(), str(e))
 
-    def dispense(self, dispense_dict: dict[int, ChannelCommand]) -> None:
+    def dispense(self, dispense_dict: dict[int, ChannelCommand]) -> OperationResult:
         """
         Dispense liquid across the given channels.
 
@@ -659,7 +659,7 @@ class PressureOverLiquidControl(FluidControl):
         """
         raise NotImplementedError(f"{type(self).__name__} does not support dispensing.")
 
-    def aspirate(self, aspirate_dict: dict[int, ChannelCommand]) -> None:
+    def aspirate(self, aspirate_dict: dict[int, ChannelCommand]) -> OperationResult:
         """
         Aspirate liquid across the given channels.
 
@@ -676,7 +676,7 @@ class PressureOverLiquidControl(FluidControl):
         """
         raise NotImplementedError(f"{type(self).__name__} does not support aspiration.")
 
-    def mix(self, mix_dict: dict[int, ChannelCommand], cycles: int) -> None:
+    def mix(self, mix_dict: dict[int, ChannelCommand], cycles: int) -> OperationResult:
         """
         Mix liquid by repeated aspirate/dispense on the given channels.
 

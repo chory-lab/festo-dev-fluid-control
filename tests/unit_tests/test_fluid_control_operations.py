@@ -66,6 +66,11 @@ class TestDispense:
         with pytest.raises(ValueError, match="At least one channel command is required"):
             dispenser.dispense({})
 
+    def test_returns_operation_result(self, dispenser):
+        result = dispenser.dispense(self._DISPENSE_CMD)
+        assert isinstance(result, OperationResult)
+        assert result == OperationResult(0, "Dispense process executed successfully")
+
     def test_calls_set_output_pressure_with_calibration_pressure(self, dispenser):
         dispenser.dispense(self._DISPENSE_CMD)
         pressure_calls = [c.kwargs["pressure"] for c in dispenser.mock_pressure.set_output_pressure.call_args_list]
@@ -191,6 +196,11 @@ class TestAspirate:
         pipettor_instance.aspirate(self._ASPIRATE_CMD)
         assert pipettor_instance.mock_vaem.open_selected_valves.call_count == initial_count + 1
 
+    def test_returns_operation_result(self, pipettor_instance):
+        result = pipettor_instance.aspirate(self._ASPIRATE_CMD)
+        assert isinstance(result, OperationResult)
+        assert result == OperationResult(0, "Aspirate process executed successfully")
+
 
 # ---------------------------------------------------------------------------
 # Mix
@@ -209,6 +219,10 @@ class TestMix:
         pipettor_instance.mix({1: {"volume": 50, "liquid_class": "water"}}, cycles=2)
         # 2 cycles × (aspirate + dispense) → four valve selections
         assert pipettor_instance.mock_vaem.select_valve.call_count == 4
+
+    def test_returns_operation_result(self, pipettor_instance):
+        result = pipettor_instance.mix({1: {"volume": 50, "liquid_class": "water"}}, cycles=2)
+        assert result == OperationResult(0, "Mix process executed successfully")
 
 
 # ---------------------------------------------------------------------------
