@@ -750,3 +750,33 @@ class TestOperationResult:
         result = dispenser.direct_command({1: 100}, pressure=50)
         assert isinstance(result, OperationResult)
         assert result.code == 1
+
+
+# ---------------------------------------------------------------------------
+# Validation happens before any valve or pressure I/O
+# ---------------------------------------------------------------------------
+
+
+class TestValidateBeforeIO:
+    def test_aspirate_with_bad_later_channel_touches_no_valve(self, pipettor_instance):
+        pipettor_instance.mock_vaem.reset_mock()
+        with pytest.raises(ValueError):
+            pipettor_instance.aspirate(
+                {1: {"volume": 10, "liquid_class": "water"}, 9: {"volume": 10, "liquid_class": "water"}}
+            )
+        pipettor_instance.mock_vaem.select_valve.assert_not_called()
+        pipettor_instance.mock_vaem.set_valve_switching_time.assert_not_called()
+
+    def test_dispense_with_bad_later_liquid_class_touches_no_valve(self, dispenser):
+        dispenser.mock_vaem.reset_mock()
+        with pytest.raises(ValueError):
+            dispenser.dispense({1: {"volume": 10, "liquid_class": "water"}, 2: {"volume": 10, "liquid_class": "oil"}})
+        dispenser.mock_vaem.select_valve.assert_not_called()
+
+    def test_direct_command_with_bad_later_time_touches_no_valve_or_pressure(self, dispenser):
+        dispenser.mock_vaem.reset_mock()
+        dispenser.mock_pressure.set_output_pressure.reset_mock()
+        result = dispenser.direct_command({1: 100, 2: 0}, pressure=50)
+        assert result.code == 1
+        dispenser.mock_vaem.select_valve.assert_not_called()
+        dispenser.mock_pressure.set_output_pressure.assert_not_called()
