@@ -590,6 +590,9 @@ class PressureOverLiquidControl(FluidControl):
 
             logger.debug(f"Waiting for valve timing to complete: {longest_open_time}ms")
             sleep(longest_open_time / 1000)
+            # The host sleep can end before the VAEM has closed every valve; only change the
+            # pressure once the controller reports ready (Readiness == 1) again.
+            self._wait_valve_control_ready()
             self._wait_output_pressure(
                 0
             )  # TODO: Is this necessary? What happens if we hold the closed valves at pressure over time?
@@ -651,6 +654,9 @@ class PressureOverLiquidControl(FluidControl):
                 longest_open_time = max(opening_time, longest_open_time)
                 logger.debug(f"Channel {channel} (Valve contoller {channel}): opening_time={opening_time}ms")
             self.valve_control.open_selected_valves()
+            # Let the longest valve time elapse before polling: a Readiness == 1 read taken before
+            # the VAEM has gone busy would otherwise end the wait while the valves are still open.
+            sleep(longest_open_time / 1000)
             # Wait for valve operation to complete (Readiness==1 means ready)
             deadline = monotonic() + _DEFAULT_WAIT_TIMEOUT_S
             while True:

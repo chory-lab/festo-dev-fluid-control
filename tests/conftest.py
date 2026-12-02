@@ -137,17 +137,37 @@ def _make_pressure_mock() -> tuple[MagicMock, dict]:
 def _make_valve_mock() -> MagicMock:
     """Return a VAEM MagicMock with sane defaults for unit testing.
 
-    ``Readiness == 0`` causes the dispense retry loop inside
-    ``_handle_liquid`` to exit on the first iteration.
+    With the default status dict, ``Readiness`` follows the valve cycle: the
+    first read after ``open_selected_valves()`` reports busy (``Readiness == 0``,
+    so the dispense retry loop inside ``_handle_liquid`` exits on its first
+    iteration), later reads report ready (``Readiness == 1``) until the next
+    open. Before the first open, or once a test assigns its own
+    ``get_status.return_value``, that value is returned unchanged.
     """
     mock = MagicMock()
     mock.get_status.return_value = {
         "Status": 1,
         "Error": 0,
-        "Readiness": 0,  # 0 = done  →  dispense while-repeat loop exits
+        "Readiness": 0,
         "OperatingMode": 1,
         **{f"Valve{i}": 0 for i in range(1, 9)},
     }
+    default_status = mock.get_status.return_value
+    reads_since_open: list[int] = []
+
+    def _open() -> None:
+        reads_since_open[:] = [0]
+
+    def _status() -> dict:
+        status = mock.get_status.return_value
+        if status is not default_status or not reads_since_open:
+            return status
+        readiness = 0 if reads_since_open[0] == 0 else 1
+        reads_since_open[0] += 1
+        return {**status, "Readiness": readiness}
+
+    mock.open_selected_valves.side_effect = _open
+    mock.get_status.side_effect = _status
     return mock
 
 
