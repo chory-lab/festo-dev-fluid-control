@@ -23,6 +23,7 @@ from fluid_control.fluid_control import ChannelCommand, OperationResult
 logger = logging.getLogger(__name__)
 
 # Tip-ejection actuation parameters (see per-line TODOs for future parameterisation).
+# Default number of eject cycles; a component config can override it with ``"eject": {"cycles": n}``.
 _EJECT_ACTUATION_CYCLES = 3
 _EJECT_MAX_PRESSURE_MBAR = 449
 _EJECT_MIN_PRESSURE_MBAR = -449
@@ -129,6 +130,8 @@ class TipHandlingMixin(_EngineBase):
         Eject tips from the fluid control module.
 
         Requires a mounted (non-static) device with a configured motion axis.
+        Each cycle pulses the actuation valve at +449 mbar and again at -449 mbar;
+        the number of cycles is ``config["eject"]["cycles"]`` (default 3).
 
         Returns:
             OperationResult: ``(code, message)`` describing the outcome, where
@@ -150,13 +153,14 @@ class TipHandlingMixin(_EngineBase):
         # TODO: Minimum: Add warning that this class assumes a co-mounted, dynamic tip ejection mechanism. Others are not yet supported.
         logger.info("EJECT TIPS START")
         self._require_arm()
+        cycles = self.config.get("eject", {}).get("cycles", _EJECT_ACTUATION_CYCLES)
+        if isinstance(cycles, bool) or not isinstance(cycles, int) or cycles < 1:
+            raise ValueError(f"eject.cycles must be an integer >= 1, got {cycles!r}")
         self.fluid_control_status.set_busy()
         self._disable_lateral_axes()
         try:
-            for cycle in range(_EJECT_ACTUATION_CYCLES):
-                logger.debug(
-                    f"Eject tips: actuation cycle {cycle + 1}/{_EJECT_ACTUATION_CYCLES}"
-                )  # TODO: Parameterize the total number of eject cycles for testing
+            for cycle in range(cycles):
+                logger.debug(f"Eject tips: actuation cycle {cycle + 1}/{cycles}")
                 self._wait_output_pressure(
                     _EJECT_MAX_PRESSURE_MBAR
                 )  # TODO: Change to Pressure Control Library max pressure. Will need slight modificiation of PGVA library

@@ -293,6 +293,60 @@ class TestEjectTips:
         assert pipettor_with_arm.mock_pressure.trigger_actuation_valve.call_count == 12
 
 
+class TestEjectCyclesFromConfig:
+    @staticmethod
+    def _pipettor(mocker, config):
+        from conftest import _make_pressure_mock, _make_valve_mock
+
+        from fluid_control import Pipettor
+
+        mock_pressure, _state = _make_pressure_mock()
+        mocker.patch("fluid_control.fluid_control.PGVA", return_value=mock_pressure)
+        mocker.patch("fluid_control.fluid_control.VAEM", return_value=_make_valve_mock())
+        mocker.patch("fluid_control.fluid_control.sleep")
+        return Pipettor(config=config, mount_arm=MagicMock()), mock_pressure
+
+    def test_one_configured_cycle_triggers_four_times(self, mocker, eight_channel_pipettor_config):
+        eight_channel_pipettor_config["components"]["pipettor_1"]["eject"] = {"cycles": 1}
+        pipettor, mock_pressure = self._pipettor(mocker, eight_channel_pipettor_config)
+
+        result = pipettor.eject_tips()
+
+        assert result.code == 0
+        # 1 cycle × 4 trigger calls (10, 1000, 10, 2000), not 12
+        assert mock_pressure.trigger_actuation_valve.call_count == 4
+        pressures = _set_pressure_values(mock_pressure)
+        assert pressures.count(449) == 1
+        assert pressures.count(-449) == 1
+
+    def test_zero_cycles_raises_before_any_actuation(self, mocker, eight_channel_pipettor_config):
+        eight_channel_pipettor_config["components"]["pipettor_1"]["eject"] = {"cycles": 0}
+        pipettor, mock_pressure = self._pipettor(mocker, eight_channel_pipettor_config)
+
+        with pytest.raises(ValueError, match="eject.cycles"):
+            pipettor.eject_tips()
+
+        mock_pressure.trigger_actuation_valve.assert_not_called()
+        pipettor.mount_arm.acknowledge_faults.assert_not_called()
+
+    def test_zero_cycles_is_rejected_by_the_strict_schema(self, eight_channel_pipettor_config):
+        from dataclasses import replace
+
+        from configurator import STRICT, Configurator, Registry, ValidationError
+
+        from fluid_control.configurator_adapter import pipettor_registration
+
+        eight_channel_pipettor_config["components"]["pipettor_1"]["eject"] = {"cycles": 0}
+        registration = replace(pipettor_registration(), builder=lambda view: object(), cleanup=None)
+
+        with pytest.raises(ValidationError) as error:
+            Configurator.bootstrap(
+                eight_channel_pipettor_config, "pipettor_1", Registry([registration]), validation_mode=STRICT
+            )
+
+        assert error.value.code == "SCHEMA_VALIDATION_FAILED"
+
+
 class TestPickupTips:
     def test_dispenser_pickup_tips_raises_not_implemented(self, dispenser):
         """A dispenser is not composed with TipHandlingMixin; pickup_tips() rejects with NotImplementedError."""

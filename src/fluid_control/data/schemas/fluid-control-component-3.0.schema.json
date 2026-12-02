@@ -11,7 +11,12 @@
     "fluid-channel-count": {"type": "integer"},
     "mount_gantry": {"type": "object"},
     "mount_axis": {"type": ["object", "string"]},
-    "axes_disable_for_pickup": {"type": "array", "items": {"type": "string"}}
+    "axes_disable_for_pickup": {"type": "array", "items": {"type": "string"}},
+    "eject": {
+      "type": "object",
+      "properties": {"cycles": {"type": "integer", "minimum": 1}},
+      "additionalProperties": true
+    }
   },
   "additionalProperties": true
 }
