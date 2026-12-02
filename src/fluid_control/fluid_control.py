@@ -44,6 +44,10 @@ def _close_failed_runtime(runtime: RuntimeRegistry, owns_runtime: bool) -> None:
 # controller cannot hang the process indefinitely.
 _DEFAULT_WAIT_TIMEOUT_S = 30.0
 _WAIT_POLL_INTERVAL_S = 0.05
+# Neutral pressure written after a direct_command, and how long the next call waits for a
+# fast-return cleanup (the PGVA driver can itself block for up to 30 s on a pressure write).
+_DIRECT_COMMAND_NEUTRAL_MBAR = -1
+_CLEANUP_JOIN_TIMEOUT_S = 2 * _DEFAULT_WAIT_TIMEOUT_S
 
 
 _P = ParamSpec("_P")
@@ -55,12 +59,15 @@ def _hardware_locked(method: Callable[Concatenate[Any, _P], _R]) -> Callable[Con
 
     Every entry point that talks to the pressure or valve controller (or the mount
     arm) takes this lock, so calls from several threads (e.g. a gRPC worker pool)
-    run one after another instead of interleaving their Modbus sequences.
+    run one after another instead of interleaving their Modbus sequences. Inside
+    the lock it first waits for a pending fast-return cleanup of a previous
+    ``direct_command``.
     """
 
     @functools.wraps(method)
     def wrapper(self: Any, *args: _P.args, **kwargs: _P.kwargs) -> _R:
         with self._hardware_lock:
+            self._join_cleanup()
             return method(self, *args, **kwargs)
 
     return wrapper
@@ -303,6 +310,8 @@ class PressureOverLiquidControl(FluidControl):
 
         self.component_id = component_id
         self._hardware_lock = threading.RLock()
+        self._cleanup_thread: threading.Thread | None = None
+        self._cleanup_failed_channels: list[int] | None = None
         self.registry: RuntimeRegistry | None = None
         self._runtime_registry: RuntimeRegistry | None = None
         self._registry_owner = False
@@ -637,7 +646,9 @@ class PressureOverLiquidControl(FluidControl):
             raise
 
     @_hardware_locked
-    def direct_command(self, channel_times: dict[int, int], pressure: int) -> OperationResult:
+    def direct_command(
+        self, channel_times: dict[int, int], pressure: int, fast_return: bool = False
+    ) -> OperationResult:
         """
         Send raw pressure and valve-timing commands, bypassing volume calibration.
 
@@ -646,6 +657,12 @@ class PressureOverLiquidControl(FluidControl):
         Args:
             channel_times (dict): Mapping of channel ID to valve opening time in ms.
             pressure (int): Output pressure in mbar to hold during the operation.
+            fast_return (bool): If ``True``, return as soon as the valves have closed:
+                the neutral-pressure write (-1 mbar, not awaited) and the deselects run
+                in a background thread, and the next hardware call on this instance
+                waits for them first. Lets the caller lift the tips out of the liquid
+                without waiting for the pressure to settle. Defaults to ``False``
+                (block until -1 mbar is reached and the valves are deselected).
 
         Returns:
             list: ``[status_code, message]`` describing the outcome.
@@ -693,8 +710,13 @@ class PressureOverLiquidControl(FluidControl):
                         f"Timed out after {_DEFAULT_WAIT_TIMEOUT_S}s waiting for valve readiness in direct_command"
                     )
                 sleep(_WAIT_POLL_INTERVAL_S)
+            if fast_return:
+                self._start_cleanup(list(channel_times))
+                self.fluid_control_status.set_clear()
+                logger.info("DIRECT COMMAND COMPLETE (cleanup in background)")
+                return OperationResult(self.fluid_control_status.get_status(), "Direct command executed successfully")
             # Return pressure to neutral and wait for it to stabilize
-            self._wait_output_pressure(-1)
+            self._wait_output_pressure(_DIRECT_COMMAND_NEUTRAL_MBAR)
             for channel in channel_times:
                 self.valve_control.deselect_valve(channel)
 
@@ -705,7 +727,7 @@ class PressureOverLiquidControl(FluidControl):
             logger.error(f"DIRECT COMMAND FAILED: {e}")
             self.fluid_control_status.set_error()
             if hardware_touched:
-                self._cleanup_after_failure(channel_times, neutral_pressure=-1)
+                self._cleanup_after_failure(channel_times, neutral_pressure=_DIRECT_COMMAND_NEUTRAL_MBAR)
             return OperationResult(self.fluid_control_status.get_status(), str(e))
 
     def _cleanup_after_failure(self, channels: Iterable[int], neutral_pressure: int) -> None:
@@ -726,6 +748,46 @@ class PressureOverLiquidControl(FluidControl):
             self.pressure_control.set_output_pressure(pressure=neutral_pressure)
         except Exception:
             logger.warning(f"Failed to set {neutral_pressure} mbar after a failed operation", exc_info=True)
+
+    def _cleanup_after_direct_command(self, channels: list[int]) -> None:
+        """Write the neutral pressure (without waiting) and deselect ``channels``."""
+        self.pressure_control.set_output_pressure(pressure=_DIRECT_COMMAND_NEUTRAL_MBAR)
+        for channel in channels:
+            self.valve_control.deselect_valve(channel)
+
+    def _start_cleanup(self, channels: list[int]) -> None:
+        """Run the post-direct_command cleanup in a daemon thread joined by the next call."""
+
+        def run() -> None:
+            try:
+                self._cleanup_after_direct_command(channels)
+            except Exception:
+                logger.error("Fast-return cleanup failed; the next call retries it", exc_info=True)
+                self._cleanup_failed_channels = channels
+
+        self._cleanup_thread = threading.Thread(target=run, name="fluid-control-cleanup", daemon=True)
+        self._cleanup_thread.start()
+
+    def _join_cleanup(self) -> None:
+        """Wait for a pending fast-return cleanup; retry it once in this thread if it failed.
+
+        Raises:
+            TimeoutError: If the cleanup thread is still running after ``_CLEANUP_JOIN_TIMEOUT_S``.
+        """
+        thread = self._cleanup_thread
+        if thread is None or thread is threading.current_thread():
+            return
+        thread.join(timeout=_CLEANUP_JOIN_TIMEOUT_S)
+        if thread.is_alive():
+            raise TimeoutError(f"Fast-return cleanup still running after {_CLEANUP_JOIN_TIMEOUT_S}s")
+        self._cleanup_thread = None
+        channels, self._cleanup_failed_channels = self._cleanup_failed_channels, None
+        if channels is not None:
+            try:
+                self._cleanup_after_direct_command(channels)
+            except Exception:
+                logger.error("Retry of the fast-return cleanup failed", exc_info=True)
+                self.fluid_control_status.set_error()
 
     def dispense(self, dispense_dict: dict[int, ChannelCommand]) -> OperationResult:
         """
