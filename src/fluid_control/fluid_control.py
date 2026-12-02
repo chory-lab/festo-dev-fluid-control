@@ -521,11 +521,14 @@ class PressureOverLiquidControl(FluidControl):
             longest_open_time = 0
             liquid_class: str | None = None
 
+            # Validate every channel before any valve I/O, so a bad entry cannot leave
+            # earlier channels selected and timed.
             for channel, command_params in liquid_dict.items():
-                liquid_class = command_params["liquid_class"]
-                self._validate_liquid_class(liquid_class=liquid_class)
+                self._validate_liquid_class(liquid_class=command_params["liquid_class"])
                 self._validate_channel_command((channel, command_params["volume"]))
 
+            for channel, command_params in liquid_dict.items():
+                liquid_class = command_params["liquid_class"]
                 logger.debug(f"Valve controller status before configuring timing for channel {channel}")
                 vc_status = self.valve_control.get_status()
                 logger.debug(f"{vc_status}")
@@ -606,13 +609,14 @@ class PressureOverLiquidControl(FluidControl):
         try:
             self.fluid_control_status.set_busy()
             self._validate_pressure(pressure)
+            for channel, opening_time in channel_times.items():
+                self._validate_channel(channel)
+                self._validate_opening_time(opening_time, channel)
             logger.debug(f"Setting pressure: {pressure} mbar")
             self._wait_output_pressure(pressure)
 
             longest_open_time = 0
             for channel, opening_time in channel_times.items():
-                self._validate_channel(channel)
-                self._validate_opening_time(opening_time, channel)
                 self.valve_control.select_valve(valve_id=channel)
                 self.valve_control.set_valve_switching_time(valve_id=channel, opening_time=opening_time)
                 longest_open_time = max(opening_time, longest_open_time)
