@@ -42,7 +42,7 @@ else:
 class DispenseMixin(_EngineBase):
     """Adds pressure-over-liquid dispensing to a device."""
 
-    def dispense(self, dispense_dict: dict[int, ChannelCommand]) -> None:
+    def dispense(self, dispense_dict: dict[int, ChannelCommand]) -> OperationResult:
         """
         Dispense liquid across one or more valve controller channels.
 
@@ -50,6 +50,9 @@ class DispenseMixin(_EngineBase):
             dispense_dict (dict): Mapping of channel IDs to channel-operation parameters.
                 Each value is a [`ChannelCommand`][fluid_control.fluid_control.ChannelCommand],
                 i.e. ``{"volume": <uL>, "liquid_class": <str>}``.
+
+        Returns:
+            OperationResult: ``(code, message)`` describing the outcome.
 
         Examples:
             Dispense 25 uL of water on channel 1:
@@ -68,13 +71,13 @@ class DispenseMixin(_EngineBase):
         """
         logger.info(f"DISPENSE START: {dispense_dict}")
         # TODO: Enable ability to set timing PER CLASS
-        self._handle_liquid(dispense_dict, process="dispense")
+        return self._handle_liquid(dispense_dict, process="dispense")
 
 
 class AspirateMixin(_EngineBase):
     """Adds pressure-over-liquid aspiration to a device."""
 
-    def aspirate(self, aspirate_dict: dict[int, ChannelCommand]) -> None:
+    def aspirate(self, aspirate_dict: dict[int, ChannelCommand]) -> OperationResult:
         """
         Aspirate liquid across one or more valve controller channels.
 
@@ -82,6 +85,9 @@ class AspirateMixin(_EngineBase):
             aspirate_dict (dict): Mapping of channel IDs to channel-operation parameters.
                 Each value is a [`ChannelCommand`][fluid_control.fluid_control.ChannelCommand],
                 i.e. ``{"volume": <uL>, "liquid_class": <str>}``.
+
+        Returns:
+            OperationResult: ``(code, message)`` describing the outcome.
 
         Examples:
             Aspirate 50 uL of water on channel 1:
@@ -91,19 +97,22 @@ class AspirateMixin(_EngineBase):
         """
         logger.info(f"ASPIRATE START: {aspirate_dict}")
         # TODO: Enable ability to set timing PER CLASS
-        self._handle_liquid(aspirate_dict, process="aspirate")
+        return self._handle_liquid(aspirate_dict, process="aspirate")
 
 
 class MixMixin(_EngineBase):
     """Adds mixing (repeated aspirate/dispense) to a device."""
 
-    def mix(self, mix_dict: dict[int, ChannelCommand], cycles: int) -> None:
+    def mix(self, mix_dict: dict[int, ChannelCommand], cycles: int) -> OperationResult:
         """
         Aspirate and dispense repeatedly to mix liquid in the channels.
 
         Args:
             mix_dict (dict): Mapping of channel IDs to channel-operation parameters.
             cycles (int): Number of aspirate/dispense cycles to execute.
+
+        Returns:
+            OperationResult: ``(code, message)`` describing the outcome.
 
         Examples:
             Mix 20 uL up and down for 3 cycles on channel 1:
@@ -119,6 +128,7 @@ class MixMixin(_EngineBase):
             self._handle_liquid(
                 mix_dict, "dispense"
             )  # TODO: This needs to be an instance attribute dictionary that ensures all liquid is clear.
+        return OperationResult(self.fluid_control_status.get_status(), "Mix process executed successfully")
 
 
 class TipHandlingMixin(_EngineBase):
