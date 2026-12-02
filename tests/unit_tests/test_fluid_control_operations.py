@@ -750,3 +750,41 @@ class TestOperationResult:
         result = dispenser.direct_command({1: 100}, pressure=50)
         assert isinstance(result, OperationResult)
         assert result.code == 1
+
+
+# ---------------------------------------------------------------------------
+# Timing model channel count: n = channels fired in the command
+# ---------------------------------------------------------------------------
+
+
+class TestTimingUsesFiringChannelCount:
+    """The fixture's dispense model depends on n: t = (0.826181241 + 0.01*ch)*V + 0.321305707*n - 4.857648804 - 0.1*ch."""
+
+    def _times(self, pipettor) -> dict[int, int]:
+        return {
+            c.kwargs["valve_id"]: c.kwargs["opening_time"]
+            for c in pipettor.mock_vaem.set_valve_switching_time.call_args_list
+        }
+
+    def test_two_channel_dispense_uses_n_equals_two(self, pipettor_instance):
+        # 8-channel pipettor, 100 uL on channels 1 and 2:
+        #   n = 2: ch1 int(79.303) = 79 ms, ch2 int(80.203) = 80 ms
+        #   n = 8: ch1 int(81.231) = 81 ms, ch2 int(82.131) = 82 ms   (what every shot used before)
+        pipettor_instance.mock_vaem.reset_mock()
+        pipettor_instance.dispense(
+            {1: {"volume": 100, "liquid_class": "water"}, 2: {"volume": 100, "liquid_class": "water"}}
+        )
+        assert self._times(pipettor_instance) == {1: 79, 2: 80}
+
+    def test_single_channel_dispense_uses_n_equals_one(self, pipettor_instance):
+        # n = 1: ch1 int(78.982) = 78 ms (n = 8 would give 81 ms)
+        pipettor_instance.mock_vaem.reset_mock()
+        pipettor_instance.dispense({1: {"volume": 100, "liquid_class": "water"}})
+        assert self._times(pipettor_instance) == {1: 78}
+
+    def test_full_column_dispense_still_uses_n_equals_eight(self, pipettor_instance):
+        pipettor_instance.mock_vaem.reset_mock()
+        pipettor_instance.dispense({ch: {"volume": 100, "liquid_class": "water"} for ch in range(1, 9)})
+        times = self._times(pipettor_instance)
+        assert times[1] == 81
+        assert times[2] == 82

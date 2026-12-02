@@ -520,6 +520,9 @@ class PressureOverLiquidControl(FluidControl):
         try:
             longest_open_time = 0
             liquid_class: str | None = None
+            # The valves fired together share one pressure supply, so the timing model is evaluated
+            # at the number of channels in this command, not the number of configured terminals.
+            firing_channels = len(liquid_dict)
 
             for channel, command_params in liquid_dict.items():
                 liquid_class = command_params["liquid_class"]
@@ -532,7 +535,7 @@ class PressureOverLiquidControl(FluidControl):
                 new_time = self._set_timing(  # TODO: Check if _set_timing has sign guard
                     channel=channel,
                     volume=command_params["volume"],
-                    active_channels=self.active_valve_count,
+                    active_channels=firing_channels,
                     liquid_class=liquid_class,
                     process=process,
                 )
