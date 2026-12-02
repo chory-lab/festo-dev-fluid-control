@@ -18,7 +18,7 @@ while at runtime they remain lightweight traits with no base of their own.
 import logging
 from typing import TYPE_CHECKING
 
-from fluid_control.fluid_control import ChannelCommand, OperationResult
+from fluid_control.fluid_control import ChannelCommand, OperationResult, _hardware_locked
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +97,7 @@ class AspirateMixin(_EngineBase):
 class MixMixin(_EngineBase):
     """Adds mixing (repeated aspirate/dispense) to a device."""
 
+    @_hardware_locked
     def mix(self, mix_dict: dict[int, ChannelCommand], cycles: int) -> None:
         """
         Aspirate and dispense repeatedly to mix liquid in the channels.
@@ -124,6 +125,7 @@ class MixMixin(_EngineBase):
 class TipHandlingMixin(_EngineBase):
     """Adds tip pickup and ejection to a device that has a motion axis."""
 
+    @_hardware_locked
     def eject_tips(self) -> OperationResult:
         """
         Eject tips from the fluid control module.
@@ -211,6 +213,7 @@ class TipHandlingMixin(_EngineBase):
         self._enable_lateral_axes()
         arm.acknowledge_faults()
 
+    @_hardware_locked
     def pickup_tips(self, duration: float) -> OperationResult:
         """
         Pick up tips with the fluid_control.
