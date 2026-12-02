@@ -750,3 +750,68 @@ class TestOperationResult:
         result = dispenser.direct_command({1: 100}, pressure=50)
         assert isinstance(result, OperationResult)
         assert result.code == 1
+
+
+# ---------------------------------------------------------------------------
+# Pressure changes wait for the VAEM to finish the valve cycle
+# ---------------------------------------------------------------------------
+
+
+class TestPressureWaitsForValveCycle:
+    @staticmethod
+    def _record(instance, mocker, readiness_after_open: list[int]) -> list[tuple]:
+        """Log open / status / pressure / sleep events; status reads after the open follow ``readiness_after_open``."""
+        import fluid_control.fluid_control as fc
+
+        events: list[tuple] = []
+        vaem, pressure = instance.mock_vaem, instance.mock_pressure
+        pending = list(readiness_after_open)
+        set_pressure = pressure.set_output_pressure.side_effect
+
+        def _open():
+            events.append(("open",))
+            pending[:] = list(readiness_after_open)
+
+        def _status():
+            readiness = pending.pop(0) if pending else 1
+            events.append(("status", readiness))
+            return {"Status": 1, "Error": 0, "Readiness": readiness, "OperatingMode": 1}
+
+        def _set(pressure):
+            events.append(("pressure", pressure))
+            set_pressure(pressure=pressure)
+
+        vaem.open_selected_valves.side_effect = _open
+        vaem.get_status.side_effect = _status
+        pressure.set_output_pressure.side_effect = _set
+        mocker.patch.object(fc, "sleep", side_effect=lambda s: events.append(("sleep", s)))
+        return events
+
+    def test_aspirate_sets_neutral_pressure_only_after_readiness_is_one(self, pipettor_instance, mocker):
+        # VAEM still busy for three reads after the host has slept the longest valve time.
+        events = self._record(pipettor_instance, mocker, readiness_after_open=[0, 0, 0, 0, 1])
+        pipettor_instance.aspirate({1: {"volume": 100, "liquid_class": "water"}})
+
+        neutral = events.index(("pressure", 0))
+        assert ("status", 1) in events[:neutral]
+        last_status_before_neutral = [e for e in events[:neutral] if e[0] == "status"][-1]
+        assert last_status_before_neutral == ("status", 1)
+
+    def test_dispense_sets_neutral_pressure_only_after_readiness_is_one(self, pipettor_instance, mocker):
+        events = self._record(pipettor_instance, mocker, readiness_after_open=[0, 0, 0, 1])
+        pipettor_instance.dispense({1: {"volume": 100, "liquid_class": "water"}})
+
+        neutral = events.index(("pressure", 0))
+        last_status_before_neutral = [e for e in events[:neutral] if e[0] == "status"][-1]
+        assert last_status_before_neutral == ("status", 1)
+        # the dispense open loop itself is unchanged: one open, stopped by the first busy read
+        assert events.count(("open",)) == 1
+
+    def test_direct_command_sleeps_longest_time_before_polling_readiness(self, dispenser, mocker):
+        events = self._record(dispenser, mocker, readiness_after_open=[1])
+        result = dispenser.direct_command({1: 100, 2: 250}, pressure=50)
+
+        assert result.code == 0
+        opened = events.index(("open",))
+        assert events[opened + 1] == ("sleep", 0.25)
+        assert events.index(("pressure", -1)) > opened + 1
