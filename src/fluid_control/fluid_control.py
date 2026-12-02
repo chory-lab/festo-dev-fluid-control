@@ -8,7 +8,7 @@ operations, including pressure management, valve timing, tip pickup, and ejectio
 """
 
 from abc import ABC
-from collections.abc import Callable, Iterator, KeysView
+from collections.abc import Callable, Iterable, Iterator, KeysView
 from enum import IntEnum
 from time import monotonic, sleep
 from typing import NamedTuple, TypedDict
@@ -577,6 +577,7 @@ class PressureOverLiquidControl(FluidControl):
         except Exception as e:
             self.fluid_control_status.set_error()
             logger.error(f"LIQUID HANDLING OPERATION FAILED: {e}")
+            self._cleanup_after_failure(liquid_dict, neutral_pressure=0)
             raise
 
     def direct_command(self, channel_times: dict[int, int], pressure: int) -> OperationResult:
@@ -640,7 +641,27 @@ class PressureOverLiquidControl(FluidControl):
         except Exception as e:
             logger.error(f"DIRECT COMMAND FAILED: {e}")
             self.fluid_control_status.set_error()
+            self._cleanup_after_failure(channel_times, neutral_pressure=-1)
             return OperationResult(self.fluid_control_status.get_status(), str(e))
+
+    def _cleanup_after_failure(self, channels: Iterable[int], neutral_pressure: int) -> None:
+        """Best effort after a failed operation: deselect the channels and write a neutral pressure.
+
+        Leaves the next operation a clean start instead of valves still selected (and timed) and
+        the line held at the shot pressure. Failures here are logged, never raised, so the
+        original error reaches the caller.
+        """
+        for channel in channels:
+            if channel not in self.active_channels:
+                continue
+            try:
+                self.valve_control.deselect_valve(channel)
+            except Exception:
+                logger.warning(f"Failed to deselect valve {channel} after a failed operation", exc_info=True)
+        try:
+            self.pressure_control.set_output_pressure(pressure=neutral_pressure)
+        except Exception:
+            logger.warning(f"Failed to set {neutral_pressure} mbar after a failed operation", exc_info=True)
 
     def dispense(self, dispense_dict: dict[int, ChannelCommand]) -> None:
         """

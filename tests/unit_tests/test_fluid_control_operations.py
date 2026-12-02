@@ -750,3 +750,49 @@ class TestOperationResult:
         result = dispenser.direct_command({1: 100}, pressure=50)
         assert isinstance(result, OperationResult)
         assert result.code == 1
+
+
+# ---------------------------------------------------------------------------
+# Cleanup after a failed operation
+# ---------------------------------------------------------------------------
+
+
+class TestCleanupAfterFailure:
+    @staticmethod
+    def _fail_on_second_channel(instance):
+        def _set_time(valve_id, opening_time):
+            if valve_id == 2:
+                raise RuntimeError("VAEM write failed")
+
+        instance.mock_vaem.set_valve_switching_time.side_effect = _set_time
+        instance.mock_vaem.reset_mock()
+        instance.mock_pressure.set_output_pressure.reset_mock()
+
+    def test_failed_aspirate_deselects_selected_valves_and_sets_neutral(self, pipettor_instance):
+        self._fail_on_second_channel(pipettor_instance)
+        with pytest.raises(RuntimeError, match="VAEM write failed"):
+            pipettor_instance.aspirate(
+                {1: {"volume": 50, "liquid_class": "water"}, 2: {"volume": 50, "liquid_class": "water"}}
+            )
+
+        pipettor_instance.mock_vaem.select_valve.assert_any_call(valve_id=1)
+        pipettor_instance.mock_vaem.deselect_valve.assert_any_call(1)
+        pipettor_instance.mock_vaem.open_selected_valves.assert_not_called()
+        assert _set_pressure_values(pipettor_instance.mock_pressure)[-1] == 0
+
+    def test_failed_direct_command_deselects_selected_valves_and_sets_neutral(self, dispenser):
+        self._fail_on_second_channel(dispenser)
+        result = dispenser.direct_command({1: 100, 2: 100}, pressure=50)
+
+        assert result.code == 1
+        dispenser.mock_vaem.deselect_valve.assert_any_call(1)
+        dispenser.mock_vaem.open_selected_valves.assert_not_called()
+        assert _set_pressure_values(dispenser.mock_pressure)[-1] == -1
+
+    def test_cleanup_failure_does_not_hide_the_original_error(self, pipettor_instance):
+        self._fail_on_second_channel(pipettor_instance)
+        pipettor_instance.mock_vaem.deselect_valve.side_effect = OSError("link down")
+        with pytest.raises(RuntimeError, match="VAEM write failed"):
+            pipettor_instance.aspirate(
+                {1: {"volume": 50, "liquid_class": "water"}, 2: {"volume": 50, "liquid_class": "water"}}
+            )
