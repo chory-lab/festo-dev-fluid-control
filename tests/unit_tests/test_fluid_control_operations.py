@@ -821,3 +821,84 @@ class TestHardwareLock:
         # mix holds the lock and calls _handle_liquid, which takes it again
         pipettor_instance.mix({1: {"volume": 50, "liquid_class": "water"}}, cycles=1)
         assert pipettor_instance.fluid_control_status.code == 0
+
+
+# ---------------------------------------------------------------------------
+# direct_command(fast_return=True): neutral + deselect in the background
+# ---------------------------------------------------------------------------
+
+
+class TestDirectCommandFastReturn:
+    @staticmethod
+    def _gate_neutral_write(dispenser):
+        """Block the -1 mbar (neutral) write until the returned Event is set."""
+        import threading
+
+        gate = threading.Event()
+        set_pressure = dispenser.mock_pressure.set_output_pressure.side_effect
+
+        def _set(pressure):
+            if pressure == -1:
+                assert gate.wait(timeout=5), "neutral write never released"
+            set_pressure(pressure=pressure)
+
+        dispenser.mock_pressure.set_output_pressure.side_effect = _set
+        dispenser.mock_vaem.get_status.return_value = {"Status": 1, "Error": 0, "Readiness": 1, "OperatingMode": 1}
+        dispenser.mock_vaem.reset_mock()
+        return gate
+
+    def test_returns_before_deselect_and_next_call_waits_for_it(self, dispenser):
+        import threading
+
+        gate = self._gate_neutral_write(dispenser)
+        vaem = dispenser.mock_vaem
+
+        result = dispenser.direct_command({1: 100}, pressure=50, fast_return=True)
+
+        assert result == OperationResult(0, "Direct command executed successfully")
+        vaem.deselect_valve.assert_not_called()  # cleanup still blocked on the neutral write
+
+        second = threading.Thread(target=dispenser.direct_command, args=({2: 100}, 50))
+        second.start()
+        second.join(timeout=0.3)
+        assert second.is_alive()  # waiting for the first call's cleanup
+        assert vaem.select_valve.call_args_list == [((), {"valve_id": 1})]
+
+        gate.set()
+        second.join(timeout=5)
+        assert not second.is_alive()
+        names = [c[0] for c in vaem.mock_calls]
+        calls = vaem.mock_calls
+        first_deselect = next(i for i, c in enumerate(calls) if c == ("deselect_valve", (1,), {}))
+        second_select = next(i for i, c in enumerate(calls) if c == ("select_valve", (), {"valve_id": 2}))
+        assert first_deselect < second_select, names
+
+    def test_fast_return_writes_neutral_without_waiting_for_it(self, dispenser):
+        gate = self._gate_neutral_write(dispenser)
+        gate.set()
+        dispenser.mock_pressure.get_output_pressure.reset_mock()
+
+        dispenser.direct_command({1: 100}, pressure=50, fast_return=True)
+        dispenser.get_status()  # joins the cleanup
+
+        dispenser.mock_vaem.deselect_valve.assert_called_once_with(1)
+        assert _set_pressure_values(dispenser.mock_pressure)[-1] == -1
+        # only the pre-shot wait polled the pressure; nothing waited for -1 mbar
+        assert dispenser.mock_pressure.get_output_pressure.call_count == 1
+
+    def test_failed_cleanup_is_retried_by_the_next_call(self, dispenser):
+        gate = self._gate_neutral_write(dispenser)
+        gate.set()
+        failures = iter([RuntimeError("modbus down")])
+
+        def _deselect(channel, *args, **kwargs):
+            err = next(failures, None)
+            if err is not None:
+                raise err
+
+        dispenser.mock_vaem.deselect_valve.side_effect = _deselect
+
+        dispenser.direct_command({1: 100}, pressure=50, fast_return=True)
+        dispenser.get_status()
+
+        assert dispenser.mock_vaem.deselect_valve.call_count == 2  # failed once in the thread, retried
