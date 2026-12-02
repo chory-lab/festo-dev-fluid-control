@@ -11,8 +11,10 @@ from abc import ABC
 from collections.abc import Callable, Iterable, Iterator, KeysView
 from enum import IntEnum
 from time import monotonic, sleep
-from typing import NamedTuple, TypedDict
+from typing import Any, Concatenate, NamedTuple, ParamSpec, TypedDict, TypeVar
+import functools
 import json
+import threading
 import math
 import logging
 from pathlib import Path
@@ -42,6 +44,26 @@ def _close_failed_runtime(runtime: RuntimeRegistry, owns_runtime: bool) -> None:
 # controller cannot hang the process indefinitely.
 _DEFAULT_WAIT_TIMEOUT_S = 30.0
 _WAIT_POLL_INTERVAL_S = 0.05
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _hardware_locked(method: Callable[Concatenate[Any, _P], _R]) -> Callable[Concatenate[Any, _P], _R]:
+    """Run a method while holding the instance's re-entrant hardware lock.
+
+    Every entry point that talks to the pressure or valve controller (or the mount
+    arm) takes this lock, so calls from several threads (e.g. a gRPC worker pool)
+    run one after another instead of interleaving their Modbus sequences.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self: Any, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with self._hardware_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
 
 
 class ChannelCommand(TypedDict):
@@ -280,6 +302,7 @@ class PressureOverLiquidControl(FluidControl):
             )
 
         self.component_id = component_id
+        self._hardware_lock = threading.RLock()
         self.registry: RuntimeRegistry | None = None
         self._runtime_registry: RuntimeRegistry | None = None
         self._registry_owner = False
@@ -526,6 +549,7 @@ class PressureOverLiquidControl(FluidControl):
             self._validate_liquid_class(liquid_class=command_params["liquid_class"])
             self._validate_channel_command((channel, command_params["volume"]))
 
+    @_hardware_locked
     def _handle_liquid(self, liquid_dict: dict[int, ChannelCommand], process: str) -> OperationResult:
         logger.info(
             f"HANDLE LIQUID START: process={process}, "
@@ -612,6 +636,7 @@ class PressureOverLiquidControl(FluidControl):
                 self._cleanup_after_failure(liquid_dict, neutral_pressure=0)
             raise
 
+    @_hardware_locked
     def direct_command(self, channel_times: dict[int, int], pressure: int) -> OperationResult:
         """
         Send raw pressure and valve-timing commands, bypassing volume calibration.
@@ -798,6 +823,7 @@ class PressureOverLiquidControl(FluidControl):
             return pressure_control.get_status_word()
         return None
 
+    @_hardware_locked
     def get_status(self) -> dict:
         """
         Return the status of the fluid_control.
@@ -985,6 +1011,7 @@ class PressureOverLiquidControl(FluidControl):
             return
         self._close_runtime_resources()
 
+    @_hardware_locked
     def _close_runtime_resources(self) -> None:
         """Return this component to a safe state and release its controllers."""
         if self._closed:

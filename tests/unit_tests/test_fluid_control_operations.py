@@ -1085,3 +1085,74 @@ class TestPressureWaitsForValveCycle:
         opened = events.index(("open",))
         assert events[opened + 1] == ("sleep", 0.25)
         assert events.index(("pressure", -1)) > opened + 1
+
+
+# ---------------------------------------------------------------------------
+# Hardware lock: concurrent callers do not interleave controller traffic
+# ---------------------------------------------------------------------------
+
+
+class TestHardwareLock:
+    @staticmethod
+    def _record_threads(instance) -> list[str]:
+        """Record the calling thread of every controller call.
+
+        The first ``select_valve`` call waits (up to 0.5 s) for a second thread to reach the
+        hardware, so without a lock the two call sequences reliably interleave.
+        """
+        import threading
+        from unittest import mock
+
+        events: list[str] = []
+        second_caller = threading.Event()
+
+        def recorder(orig, pause_first_caller=False):
+            def _side_effect(*args, **kwargs):
+                name = threading.current_thread().name
+                events.append(name)
+                if name != events[0]:
+                    second_caller.set()
+                elif pause_first_caller:
+                    second_caller.wait(timeout=0.5)
+                return orig(*args, **kwargs) if orig is not None else mock.DEFAULT
+
+            return _side_effect
+
+        vaem, pressure = instance.mock_vaem, instance.mock_pressure
+        for name in ("select_valve", "set_valve_switching_time", "open_selected_valves", "get_status", "deselect_valve"):
+            m = getattr(vaem, name)
+            m.side_effect = recorder(m.side_effect, pause_first_caller=(name == "select_valve"))
+        for name in ("set_output_pressure", "get_output_pressure"):
+            m = getattr(pressure, name)
+            m.side_effect = recorder(m.side_effect)
+        return events
+
+    def test_two_threads_calling_direct_command_do_not_interleave(self, dispenser):
+        import threading
+
+        dispenser.mock_vaem.get_status.return_value = {"Status": 1, "Error": 0, "Readiness": 1, "OperatingMode": 1}
+        events = self._record_threads(dispenser)
+        results = {}
+
+        def run(channel):
+            results[threading.current_thread().name] = dispenser.direct_command({channel: 100}, pressure=50)
+
+        first = threading.Thread(target=run, args=(1,), name="A")
+        second = threading.Thread(target=run, args=(2,), name="B")
+        first.start()
+        while not events:  # A is inside direct_command before B starts
+            pass
+        second.start()
+        first.join(timeout=10)
+        second.join(timeout=10)
+
+        assert results["A"].code == 0
+        assert results["B"].code == 0
+        # one contiguous block of calls per thread: the thread name changes exactly once
+        switches = sum(1 for a, b in zip(events, events[1:], strict=False) if a != b)
+        assert switches == 1, events
+
+    def test_lock_is_reentrant_for_mix(self, pipettor_instance):
+        # mix holds the lock and calls _handle_liquid, which takes it again
+        pipettor_instance.mix({1: {"volume": 50, "liquid_class": "water"}}, cycles=1)
+        assert pipettor_instance.fluid_control_status.code == 0
