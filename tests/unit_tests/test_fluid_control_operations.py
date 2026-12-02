@@ -312,15 +312,15 @@ class TestPickupTips:
         assert pipettor_with_arm.fluid_control_status.code == 0
 
     def test_jogs_arm_four_times_before_stall_exit(self, pipettor_with_arm):
-        # TIP_RACK_POSITIONS = [0, 5000, 10000, 10300, 10500]
+        # TIP_RACK_POSITIONS = [0.0, 5.0, 10.0, 10.3, 10.5] mm
         # 2 large movements (no stall) + 2 small movements (stall count → 2 > 1 → exit)
         pipettor_with_arm.pickup_tips(duration=0.5)
         assert pipettor_with_arm.mock_arm.jog_task.call_count == 4
 
     def test_queries_position_five_times(self, pipettor_with_arm):
-        # current_position() called once before the loop + once per iteration (4)
+        # get_current_axis_position() called once before the loop + once per iteration (4)
         pipettor_with_arm.pickup_tips(duration=0.5)
-        assert pipettor_with_arm.mock_arm.current_position.call_count == 5
+        assert pipettor_with_arm.mock_arm.get_current_axis_position.call_count == 5
 
     def test_engages_after_descent_to_realistic_tip_rack_depth(self, pipettor_with_arm):
         # All 5 TIP_RACK_POSITIONS are consumed during pickup — one pre-loop
@@ -330,7 +330,7 @@ class TestPickupTips:
         import pytest as _pytest
 
         with _pytest.raises(StopIteration):
-            pipettor_with_arm.mock_arm.current_position()
+            pipettor_with_arm.mock_arm.get_current_axis_position()
 
     def test_jog_called_with_downward_direction(self, pipettor_with_arm):
         pipettor_with_arm.pickup_tips(duration=0.5)
@@ -345,6 +345,28 @@ class TestPickupTips:
     def test_enables_powerstage_during_jog_loop(self, pipettor_with_arm):
         pipettor_with_arm.pickup_tips(duration=0.5)
         assert pipettor_with_arm.mock_arm.enable_powerstage.called
+
+    @pytest.mark.parametrize("duration", [0, 0.0, -0.5, float("nan"), float("inf")])
+    def test_rejects_non_positive_or_non_finite_duration_before_jogging(self, pipettor_with_arm, duration):
+        # edcon returns from jog_task(duration=0) at once with the jog still running: ZP would run to its limit.
+        with pytest.raises(ValueError, match="duration"):
+            pipettor_with_arm.pickup_tips(duration=duration)
+        pipettor_with_arm.mock_arm.jog_task.assert_not_called()
+
+    def test_stall_threshold_is_in_mm_not_drive_units(self, pipettor_with_arm):
+        # The fixture's raw current_position() values are 1000x the mm values; compared against the
+        # 0.5 "mm" threshold they never stall and the loop runs past the end of the rack sequence.
+        result = pipettor_with_arm.pickup_tips(duration=0.5)
+        assert result.code == 0
+        pipettor_with_arm.mock_arm.current_position.assert_not_called()
+
+    def test_stall_count_resets_when_the_arm_moves_again(self, pipettor_with_arm):
+        # mm: 5.0 -> 5.2 (small, count 1) -> 10.0 (moves again, count back to 0)
+        #     -> 10.3 (count 1) -> 10.5 (count 2, stalled). Without the reset it stops at 10.3 (4 jogs).
+        pipettor_with_arm.mock_arm.get_current_axis_position.side_effect = [0.0, 5.0, 5.2, 10.0, 10.3, 10.5]
+        result = pipettor_with_arm.pickup_tips(duration=0.5)
+        assert result.code == 0
+        assert pipettor_with_arm.mock_arm.jog_task.call_count == 5
 
 
 # ---------------------------------------------------------------------------

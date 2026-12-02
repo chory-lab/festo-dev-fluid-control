@@ -214,9 +214,11 @@ def pipettor_instance(mocker, eight_channel_pipettor_config):
 def pipettor_with_arm(mocker, eight_channel_pipettor_config):
     """Non-static Pipettor with a mocked mount_arm and realistic tip-rack positions.
 
-    ``mount_arm.current_position()`` is pre-loaded with ``TIP_RACK_POSITIONS``
-    so that ``_pickup_action`` runs its full stall-detection loop and exits
-    cleanly without real hardware.
+    ``mount_arm.get_current_axis_position()`` (mm) is pre-loaded with
+    ``TIP_RACK_POSITIONS`` so that ``_pickup_action`` runs its full
+    stall-detection loop and exits cleanly without real hardware.
+    ``mount_arm.current_position()`` returns the same positions in raw drive
+    units (um), as an edcon axis does.
 
     Exposes ``.mock_pressure``, ``.mock_vaem``, and ``.mock_arm`` for assertions.
     """
@@ -228,7 +230,8 @@ def pipettor_with_arm(mocker, eight_channel_pipettor_config):
     mocker.patch("fluid_control.fluid_control.sleep")
 
     mock_arm = MagicMock()
-    mock_arm.current_position.side_effect = list(TIP_RACK_POSITIONS)
+    mock_arm.get_current_axis_position.side_effect = list(TIP_RACK_POSITIONS)
+    mock_arm.current_position.side_effect = [round(p * 1000) for p in TIP_RACK_POSITIONS]
 
     instance = Pipettor(config=eight_channel_pipettor_config, mount_arm=mock_arm)
     instance.mock_pressure = mock_pressure

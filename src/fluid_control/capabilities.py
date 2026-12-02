@@ -16,6 +16,7 @@ while at runtime they remain lightweight traits with no base of their own.
 """
 
 import logging
+import math
 from typing import TYPE_CHECKING
 
 from fluid_control.fluid_control import ChannelCommand, OperationResult
@@ -179,12 +180,18 @@ class TipHandlingMixin(_EngineBase):
             return OperationResult(self.fluid_control_status.get_status(), str(e))
 
     def _pickup_action(self, duration: float) -> None:
-        """Jog the mount arm downward until tip engagement stalls its motion."""
+        """
+        Jog the mount arm downward until tip engagement stalls its motion.
+
+        Positions are read in mm (``get_current_axis_position``). The arm counts as
+        stalled after ``_PICKUP_STALL_CONSECUTIVE`` consecutive jogs that each move
+        it no more than ``_PICKUP_STALL_DELTA_MM``; a larger move resets the count.
+        """
         arm = self._require_arm()
-        delta = _PICKUP_STALL_DELTA_MM  # mm — FestoAxis.current_position() returns mm
+        delta = _PICKUP_STALL_DELTA_MM
         arm.acknowledge_faults()  # TODO: We need a way to NOT dig this deep into internals of the edcon library
         # self.mount_arm.disable_powerstage()
-        current_position = arm.current_position()
+        current_position = arm.get_current_axis_position()
         logger.debug(f"_pickup_action: start position={current_position}, duration={duration}, delta={delta}")
         repeat = True
         count = 0
@@ -197,14 +204,14 @@ class TipHandlingMixin(_EngineBase):
             )  # TODO: Passing all the way to jog_task defeats the purpose of the axis class and make the parameters passed / API confusing. Think of a way to fix this.
             # self.mount_arm.position_task(position=5000, velocity=duration, absolute=False, nonblocking=False)
             # self.mount_arm.jog_task(True, False, duration=0.5)
-            new_position = arm.current_position()
+            new_position = arm.get_current_axis_position()
             movement = abs(new_position - current_position)
             logger.debug(f"_pickup_action: new_position={new_position}, movement={movement}, stall_count={count}")
             if movement <= delta:
                 count += 1
-                current_position = new_position
             else:
-                current_position = new_position
+                count = 0
+            current_position = new_position
             if count >= _PICKUP_STALL_CONSECUTIVE:  # TODO: Parameterize this for testing
                 logger.debug("_pickup_action: stall detected — tip engagement complete")
                 repeat = False
@@ -219,10 +226,15 @@ class TipHandlingMixin(_EngineBase):
 
         Args:
             duration (float): Duration in seconds of each downward jog toward the tips.
+                Must be a finite number greater than zero.
 
         Returns:
             OperationResult: ``(code, message)`` describing the outcome, where
             ``code`` is ``0`` (clear), ``1`` (error), or ``2`` (busy).
+
+        Raises:
+            ValueError: If ``duration`` is not a finite number greater than zero. A zero
+                duration would start a jog that the drive never stops.
 
         Examples:
             >>> result = pipettor.pickup_tips(duration=0.5)
@@ -234,6 +246,8 @@ class TipHandlingMixin(_EngineBase):
         """
         logger.info(f"PICKUP TIPS START: duration={duration}")
         self._require_arm()
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError(f"pickup duration must be a finite number of seconds > 0, got {duration!r}")
         self.fluid_control_status.set_busy()
         try:
             self._pickup_action(duration=duration)
