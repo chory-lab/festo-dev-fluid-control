@@ -750,3 +750,49 @@ class TestOperationResult:
         result = dispenser.direct_command({1: 100}, pressure=50)
         assert isinstance(result, OperationResult)
         assert result.code == 1
+
+
+# ---------------------------------------------------------------------------
+# direct_command settle_s: hold the pressure before opening
+# ---------------------------------------------------------------------------
+
+
+class TestDirectCommandSettle:
+    @staticmethod
+    def _record(dispenser, mocker) -> list[tuple]:
+        import fluid_control.fluid_control as fc
+
+        events: list[tuple] = []
+        set_pressure = dispenser.mock_pressure.set_output_pressure.side_effect
+
+        def _set(pressure):
+            events.append(("pressure", pressure))
+            set_pressure(pressure=pressure)
+
+        dispenser.mock_pressure.set_output_pressure.side_effect = _set
+        dispenser.mock_vaem.open_selected_valves.side_effect = lambda: events.append(("open",))
+        dispenser.mock_vaem.get_status.return_value = {"Status": 1, "Error": 0, "Readiness": 1, "OperatingMode": 1}
+        mocker.patch.object(fc, "sleep", side_effect=lambda s: events.append(("sleep", s)))
+        return events
+
+    def test_settles_between_pressure_wait_and_open(self, dispenser, mocker):
+        events = self._record(dispenser, mocker)
+        result = dispenser.direct_command({1: 100}, pressure=50, settle_s=0.1)
+
+        assert result.code == 0
+        opened = events.index(("open",))
+        assert events[opened - 1] == ("sleep", 0.1)
+        assert events.index(("pressure", 50)) < opened - 1
+
+    def test_default_does_not_settle(self, dispenser, mocker):
+        events = self._record(dispenser, mocker)
+        dispenser.direct_command({1: 100}, pressure=50)
+        opened = events.index(("open",))
+        assert events[opened - 1][0] != "sleep"
+
+    @pytest.mark.parametrize("settle_s", [-0.1, float("nan")])
+    def test_rejects_invalid_settle_before_any_io(self, dispenser, settle_s):
+        dispenser.mock_pressure.set_output_pressure.reset_mock()
+        result = dispenser.direct_command({1: 100}, pressure=50, settle_s=settle_s)
+        assert result.code == 1
+        dispenser.mock_pressure.set_output_pressure.assert_not_called()

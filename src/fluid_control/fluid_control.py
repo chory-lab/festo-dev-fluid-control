@@ -579,7 +579,7 @@ class PressureOverLiquidControl(FluidControl):
             logger.error(f"LIQUID HANDLING OPERATION FAILED: {e}")
             raise
 
-    def direct_command(self, channel_times: dict[int, int], pressure: int) -> OperationResult:
+    def direct_command(self, channel_times: dict[int, int], pressure: int, settle_s: float = 0.0) -> OperationResult:
         """
         Send raw pressure and valve-timing commands, bypassing volume calibration.
 
@@ -588,6 +588,9 @@ class PressureOverLiquidControl(FluidControl):
         Args:
             channel_times (dict): Mapping of channel ID to valve opening time in ms.
             pressure (int): Output pressure in mbar to hold during the operation.
+            settle_s (float): Extra time in seconds to hold the pressure after it has
+                reached the target band, just before the valves open. Lets calibration
+                runs reproduce a fixed settle; must be finite and >= 0. Defaults to 0.
 
         Returns:
             list: ``[status_code, message]`` describing the outcome.
@@ -606,6 +609,8 @@ class PressureOverLiquidControl(FluidControl):
         try:
             self.fluid_control_status.set_busy()
             self._validate_pressure(pressure)
+            if not math.isfinite(settle_s) or settle_s < 0:
+                raise ValueError(f"settle_s must be a finite number of seconds >= 0, got {settle_s!r}")
             logger.debug(f"Setting pressure: {pressure} mbar")
             self._wait_output_pressure(pressure)
 
@@ -617,6 +622,8 @@ class PressureOverLiquidControl(FluidControl):
                 self.valve_control.set_valve_switching_time(valve_id=channel, opening_time=opening_time)
                 longest_open_time = max(opening_time, longest_open_time)
                 logger.debug(f"Channel {channel} (Valve contoller {channel}): opening_time={opening_time}ms")
+            if settle_s > 0:
+                sleep(settle_s)
             self.valve_control.open_selected_valves()
             # Wait for valve operation to complete (Readiness==1 means ready)
             deadline = monotonic() + _DEFAULT_WAIT_TIMEOUT_S
